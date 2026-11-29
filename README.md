@@ -31,6 +31,12 @@ scale that trains on a laptop CPU.
    classification and compare with the baseline.
 7. **Go multi-omics** – add the other modalities as extra token types.
 
+## Results
+
+![Masked-prediction loss on validation patients](docs/figures/validation_loss.png)
+
+![Cancer-type accuracy of a linear probe on test patients](docs/figures/probe_accuracy.png)
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) and, for the data,
