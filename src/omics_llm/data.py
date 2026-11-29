@@ -1,9 +1,4 @@
-"""Load MLOmics (TCGA multi-omics) tables as samples x features DataFrames.
-
-The raw CSVs are stored features x samples and are slow to parse (the
-pan-cancer files are ~500 MB each), so the first load of each file writes a
-Parquet copy under ``outputs/cache`` and later loads read that instead.
-"""
+"""Load MLOmics (TCGA multi-omics) tables as samples x features DataFrames."""
 
 import os
 from pathlib import Path
