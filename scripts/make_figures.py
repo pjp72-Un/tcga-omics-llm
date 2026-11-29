@@ -1,8 +1,10 @@
 """Draw the README figures from the saved pretraining runs.
 
 Run with:  uv run python -m scripts.make_figures
+Add --refresh to refit the probes instead of reusing the cached accuracies.
 """
 
+import argparse
 import json
 import math
 
@@ -10,29 +12,30 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
+from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
-from plot_style.theme import (
-    MUTED,
-    THEME_COLOURS,
-    plot_theme,
-    save_figure,
-    theme_figure,
-)
+from plot_style.theme import INK, MUTED, THEME_COLOURS, plot_theme, save_figure
 from sklearn.decomposition import PCA
 
 from omics_llm.baseline import score
-from omics_llm.data import PROJECT_ROOT, load_labels, load_omics
+from omics_llm.data import CACHE_DIR, PROJECT_ROOT, load_labels, load_omics
 from omics_llm.model import OmicsTransformer
 from omics_llm.probe import embed, fit_probe, load_run
 from omics_llm.splits import split_indices
 from omics_llm.train import CHECKPOINT_DIR, add_cls
 
 FIGURE_DIR = PROJECT_ROOT / "docs" / "figures"
+PROBE_CACHE = CACHE_DIR / "figure_probe_accuracy.json"
+FIGURE_SIZE = (10, 6.2)
 RUNS = {
     "miRNA-masked": "mineral",
     "miRNA-masked-m40": "orange",
     "miRNA-masked-m40-e100": "sky",
     "miRNA-bottleneck-m40": "plum",
+}
+POOLINGS = {
+    "cls": ("CLS slot", "sky"),
+    "mean": ("Mean of slots", "orange"),
 }
 
 
@@ -45,35 +48,49 @@ def run_label(run: str) -> str:
     return f"{label}, bottleneck" if training.get("bottleneck") else label
 
 
-def titled_axes(title: str, left: float, height: float = 5.5):
-    """Return a figure with a title and one plot, without subtitle or caption."""
-    fig, ax = theme_figure(title, height=height)
-    fig.subplots_adjust(left=left, right=0.95, bottom=0.14, top=0.86)
-    return fig, ax
+def add_title(figure: Figure, title: str) -> None:
+    """Put a bold, left-aligned title at the top of the figure."""
+    figure.suptitle(title, x=0.03, y=0.96, ha="left", weight="bold", fontsize=13)
 
 
 def plot_validation_loss() -> None:
-    with plot_theme():
-        fig, ax = titled_axes("Masked-prediction loss on validation patients", 0.105)
+    uniform = math.log(16)
+    with plot_theme(base_size=11):
+        figure, axis = plt.subplots(figsize=FIGURE_SIZE)
         for run, colour in RUNS.items():
             metrics = pd.read_csv(CHECKPOINT_DIR / run / "metrics.csv")
-            ax.plot(
+            axis.plot(
                 metrics["epoch"],
                 metrics["val_loss"],
                 color=THEME_COLOURS[colour],
+                linewidth=2.2,
                 label=run_label(run),
             )
-        ax.axhline(math.log(16), color=MUTED, linestyle="--", linewidth=1)
-        ax.text(100, math.log(16) - 0.02, "uniform guess", ha="right", va="top")
-        ax.set_xlabel("Epoch")
-        ax.set_ylabel("Cross-entropy loss")
-        ax.legend(loc="upper right", bbox_to_anchor=(1.0, 0.9))
-        save_figure(fig, FIGURE_DIR / "validation_loss.png")
-        plt.close(fig)
+            axis.plot(
+                metrics["epoch"].iloc[-1],
+                metrics["val_loss"].iloc[-1],
+                marker="o",
+                color=THEME_COLOURS[colour],
+            )
+        axis.axhline(uniform, color=MUTED, linestyle="--", linewidth=1)
+        axis.text(
+            100, uniform + 0.015, "Uniform guess", ha="right", va="bottom", color=MUTED
+        )
+
+        axis.set_xlim(0, 103)
+        axis.set_ylim(1.7, 2.85)
+        axis.set_xlabel("Epoch")
+        axis.set_ylabel("Validation loss (cross-entropy)")
+        axis.legend(title="Training run", loc="center left", bbox_to_anchor=(1.02, 0.5))
+
+        add_title(figure, "Longer training keeps lowering the masked-prediction loss")
+        figure.subplots_adjust(left=0.09, right=0.68, top=0.88, bottom=0.13)
+        save_figure(figure, FIGURE_DIR / "validation_loss.png")
+        plt.close(figure)
 
 
-def probe_accuracy() -> tuple[dict[str, float], dict[str, dict[str, float]]]:
-    """Return test accuracy for the reference inputs and for each run's embeddings."""
+def probe_accuracy() -> dict[str, dict[str, float]]:
+    """Return test accuracy per probe input, keyed by row label then bar name."""
     x = load_omics("Pan-cancer", "miRNA").to_numpy()
     y = load_labels("Pan-cancer")
     train, _, test = split_indices(y)
@@ -88,69 +105,78 @@ def probe_accuracy() -> tuple[dict[str, float], dict[str, dict[str, float]]]:
     untrained = OmicsTransformer(model.config)
     pca = PCA(n_components=model.config.d_model, random_state=0).fit(x[train])
 
-    references = {
-        "Raw values (383 features)": accuracy(x),
-        "PCA of raw values (64 dims)": accuracy(pca.transform(x)),
+    rows = {
+        "Raw values (383 features)": {"reference": accuracy(x)},
+        "PCA of raw values (64 dims)": {"reference": accuracy(pca.transform(x))},
     }
-    runs = {}
-    for run in RUNS:
-        model, _, _ = load_run(CHECKPOINT_DIR / run)
-        runs[run_label(run)] = {
-            pooling: accuracy(embed(model, ids, pooling)) for pooling in ("cls", "mean")
+    networks = {run_label(run): load_run(CHECKPOINT_DIR / run)[0] for run in RUNS}
+    networks["Random weights"] = untrained
+    for label, network in networks.items():
+        rows[label] = {
+            pooling: accuracy(embed(network, ids, pooling)) for pooling in POOLINGS
         }
-    runs["Random weights"] = {
-        pooling: accuracy(embed(untrained, ids, pooling)) for pooling in ("cls", "mean")
-    }
-    return references, runs
+    return rows
 
 
-def plot_probe_accuracy() -> None:
-    references, runs = probe_accuracy()
-    labels = list(references) + list(runs)
-    positions = np.arange(len(labels))[::-1]
-    reference_rows = positions[: len(references)]
-    run_rows = positions[len(references) :]
+def cached_probe_accuracy(refresh: bool) -> dict[str, dict[str, float]]:
+    """Reuse the saved accuracies unless asked to refit the probes."""
+    if PROBE_CACHE.exists() and not refresh:
+        return json.loads(PROBE_CACHE.read_text())
+    rows = probe_accuracy()
+    PROBE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    PROBE_CACHE.write_text(json.dumps(rows, indent=2))
+    return rows
 
-    with plot_theme(grid="x", categorical_axis="y"):
-        fig, ax = titled_axes(
-            "Cancer-type accuracy of a linear probe, test patients", 0.33
+
+def plot_probe_accuracy(refresh: bool) -> None:
+    rows = cached_probe_accuracy(refresh)
+    # Best input at the top; barh draws position 0 at the bottom.
+    ordered = sorted(rows.items(), key=lambda item: max(item[1].values()))
+    labels = [label for label, _ in ordered]
+    positions = np.arange(len(labels))
+
+    def draw(bar: str, name: str, colour: str, offset: float, height: float) -> None:
+        shown = [i for i, (_, values) in enumerate(ordered) if bar in values]
+        bars = axis.barh(
+            positions[shown] + offset,
+            [ordered[i][1][bar] for i in shown],
+            height=height,
+            color=THEME_COLOURS[colour],
+            label=name,
         )
-        ax.barh(
-            reference_rows,
-            list(references.values()),
-            height=0.4,
-            color=THEME_COLOURS["slate"],
-            label="Reference input",
-        )
-        for offset, pooling, colour, name in (
-            (0.2, "cls", "mineral", "CLS embedding"),
-            (-0.2, "mean", "orange", "Mean-pooled embedding"),
+        axis.bar_label(bars, fmt="{:.0%}", padding=5, color=INK, fontsize=9.5)
+
+    with plot_theme(base_size=11, grid="x", categorical_axis="y"):
+        figure, axis = plt.subplots(figsize=FIGURE_SIZE)
+        draw("reference", "No model", "slate", 0.0, 0.36)
+        for (pooling, (name, colour)), offset in zip(
+            POOLINGS.items(), (0.18, -0.18), strict=True
         ):
-            ax.barh(
-                run_rows + offset,
-                [values[pooling] for values in runs.values()],
-                height=0.4,
-                color=THEME_COLOURS[colour],
-                label=name,
-            )
-        ax.set_yticks(positions, labels)
-        ax.set_xlim(0, 1)
-        ax.xaxis.set_major_formatter(PercentFormatter(1.0))
-        ax.set_xlabel("Accuracy")
-        ax.legend(
-            loc="upper left",
-            bbox_to_anchor=(0.02, 0.925),
-            bbox_transform=fig.transFigure,
-            ncols=3,
+            draw(pooling, name, colour, offset, 0.36)
+
+        axis.set_yticks(positions, labels)
+        axis.set_xlim(0, 1)
+        axis.xaxis.set_major_formatter(PercentFormatter(1.0))
+        axis.set_xlabel("Cancer-type accuracy of a linear probe, test patients")
+        axis.legend(title="Probe input", loc="center left", bbox_to_anchor=(1.07, 0.5))
+
+        add_title(
+            figure,
+            "Pretraining improves the embeddings, but raw values still classify best",
         )
-        save_figure(fig, FIGURE_DIR / "probe_accuracy.png")
-        plt.close(fig)
+        figure.subplots_adjust(left=0.29, right=0.76, top=0.88, bottom=0.13)
+        save_figure(figure, FIGURE_DIR / "probe_accuracy.png")
+        plt.close(figure)
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--refresh", action="store_true", help="refit the probes")
+    args = parser.parse_args()
+
     FIGURE_DIR.mkdir(parents=True, exist_ok=True)
     plot_validation_loss()
-    plot_probe_accuracy()
+    plot_probe_accuracy(args.refresh)
     print(f"saved to {FIGURE_DIR}")
 
 

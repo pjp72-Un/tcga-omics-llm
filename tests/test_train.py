@@ -7,11 +7,18 @@ import pytest
 import torch
 
 from omics_llm.model import ModelConfig, OmicsTransformer
-from omics_llm.train import add_cls, learning_rate, mask_tokens, pretrain
+from omics_llm.train import (
+    add_cls,
+    learning_rate,
+    mask_tokens,
+    pretrain,
+    shift_right,
+)
 
 N_BINS = 4
 MASK_ID = 4
 CLS_ID = 5
+BOS_ID = 6
 VOCAB_SIZE = 7
 
 
@@ -27,6 +34,14 @@ def test_add_cls_prepends_one_slot():
     assert ids.shape == (3, 6)
     assert ids[:, 0].tolist() == [CLS_ID] * 3
     assert ids[:, 1:].sum() == 0
+
+
+def test_shift_right_moves_values_one_slot_later():
+    ids = torch.tensor([[1, 2, 3], [0, 0, 1]])
+
+    shifted = shift_right(ids, BOS_ID)
+
+    assert shifted.tolist() == [[BOS_ID, 1, 2], [BOS_ID, 0, 0]]
 
 
 def test_mask_tokens_hides_the_requested_share():
@@ -85,3 +100,45 @@ def test_pretraining_learns_a_predictable_pattern(tmp_path, bottleneck):
     assert history[-1]["val_accuracy"] > 0.95
     assert (tmp_path / "model.pt").exists()
     assert (tmp_path / "metrics.csv").read_text().count("\n") == 16
+
+
+def test_causal_pretraining_learns_a_predictable_pattern():
+    torch.manual_seed(0)
+    ids = make_ids()[:, 1:]
+    train_ids, val_ids = ids[:160], ids[160:]
+    config = ModelConfig(
+        vocab_size=VOCAB_SIZE,
+        seq_len=ids.shape[1],
+        n_bins=N_BINS,
+        d_model=16,
+        n_heads=2,
+        n_layers=1,
+        dropout=0.0,
+        causal=True,
+    )
+    model = OmicsTransformer(config)
+
+    history = pretrain(
+        model,
+        train_ids,
+        val_ids,
+        BOS_ID,
+        objective="causal",
+        epochs=15,
+        batch_size=16,
+        peak_lr=3e-3,
+    )
+
+    # The first slot is a blind guess among 4 bins; the other 9 follow from it.
+    assert history[-1]["val_loss"] < 0.25
+    assert history[-1]["val_accuracy"] > 0.85
+
+
+def test_unknown_objective_raises():
+    ids = make_ids()
+    model = OmicsTransformer(
+        ModelConfig(vocab_size=VOCAB_SIZE, seq_len=ids.shape[1], n_bins=N_BINS)
+    )
+
+    with pytest.raises(ValueError):
+        pretrain(model, ids, ids, MASK_ID, objective="other", epochs=1)

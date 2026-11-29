@@ -1,6 +1,7 @@
-"""Pretrain the transformer by masked prediction.
+"""Pretrain the transformer by masked or next-token (causal) prediction.
 
 Run with:  uv run python -m omics_llm.train --omics miRNA --epochs 20
+           uv run python -m omics_llm.train --objective causal --epochs 50
 """
 
 import argparse
@@ -21,12 +22,23 @@ from omics_llm.splits import split_indices
 from omics_llm.tokenizer import QuantileBinTokenizer
 
 CHECKPOINT_DIR = PROJECT_ROOT / "outputs" / "checkpoints"
+OBJECTIVES = ("masked", "causal")
 
 
 def add_cls(ids: np.ndarray, cls_id: int) -> torch.Tensor:
     """Prepend a CLS slot to every patient: (samples, features + 1)."""
     cls_column = np.full((ids.shape[0], 1), cls_id, dtype=np.int64)
     return torch.from_numpy(np.concatenate([cls_column, ids], axis=1))
+
+
+def shift_right(ids: torch.Tensor, bos_id: int) -> torch.Tensor:
+    """Put BOS in slot 0 and move every value one slot later.
+
+    Slot t then holds the value of feature t-1, and the causal model predicts
+    feature t from it and everything before it.
+    """
+    bos_column = torch.full((ids.shape[0], 1), bos_id, dtype=ids.dtype)
+    return torch.cat([bos_column, ids[:, :-1]], dim=1)
 
 
 def mask_tokens(
@@ -53,35 +65,53 @@ def learning_rate(step: int, total_steps: int, warmup_steps: int, peak: float) -
     return peak * 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
-def masked_loss(
-    model: OmicsTransformer, inputs: torch.Tensor, ids: torch.Tensor, is_masked
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Return the cross-entropy on the hidden slots and their logits."""
-    logits = model(inputs)[is_masked]
-    return F.cross_entropy(logits, ids[is_masked]), logits
+def prediction_loss(
+    model: OmicsTransformer,
+    ids: torch.Tensor,
+    objective: str,
+    special_id: int,
+    mask_prob: float,
+    generator: torch.Generator,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the cross-entropy, the logits and the targets of one batch.
+
+    Masked: predict the hidden slots; ``special_id`` is the MASK id.
+    Causal: predict every slot from the earlier ones; ``special_id`` is BOS.
+    """
+    if objective == "masked":
+        inputs, is_masked = mask_tokens(ids, special_id, mask_prob, generator)
+        logits = model(inputs)[is_masked]
+        targets = ids[is_masked]
+    elif objective == "causal":
+        logits = model(shift_right(ids, special_id)).flatten(0, 1)
+        targets = ids.flatten()
+    else:
+        raise ValueError(f"objective must be one of {OBJECTIVES}, got {objective!r}")
+    return F.cross_entropy(logits, targets), logits, targets
 
 
 @torch.no_grad()
 def evaluate(
     model: OmicsTransformer,
     ids: torch.Tensor,
-    mask_id: int,
+    objective: str,
+    special_id: int,
     mask_prob: float,
     seed: int,
     batch_size: int = 256,
 ) -> dict[str, float]:
-    """Return masked-prediction loss and accuracy on a held-out set.
+    """Return prediction loss and accuracy on a held-out set.
 
-    The mask is drawn from a fixed seed, so every call scores the same slots.
+    Any mask is drawn from a fixed seed, so every call scores the same slots.
     """
     model.eval()
     generator = torch.Generator().manual_seed(seed)
     loss_sum, exact, within_one, count = 0.0, 0, 0, 0
     for start in range(0, len(ids), batch_size):
         batch = ids[start : start + batch_size]
-        inputs, is_masked = mask_tokens(batch, mask_id, mask_prob, generator)
-        loss, logits = masked_loss(model, inputs, batch, is_masked)
-        targets = batch[is_masked]
+        loss, logits, targets = prediction_loss(
+            model, batch, objective, special_id, mask_prob, generator
+        )
         error = (logits.argmax(dim=-1) - targets).abs()
 
         loss_sum += loss.item() * len(targets)
@@ -99,8 +129,9 @@ def pretrain(
     model: OmicsTransformer,
     train_ids: torch.Tensor,
     val_ids: torch.Tensor,
-    mask_id: int,
+    special_id: int,
     *,
+    objective: str = "masked",
     epochs: int = 20,
     batch_size: int = 64,
     peak_lr: float = 1e-3,
@@ -110,8 +141,10 @@ def pretrain(
 ) -> list[dict[str, float]]:
     """Train ``model`` in place and return one row of metrics per epoch.
 
-    If ``run_dir`` is given, the metrics are written to ``metrics.csv`` and the
-    weights with the best validation loss are kept in ``model.pt``.
+    ``special_id`` is the MASK id for the masked objective and the BOS id for
+    the causal one. If ``run_dir`` is given, the metrics are written to
+    ``metrics.csv`` and the weights with the best validation loss are kept in
+    ``model.pt``.
     """
     generator = torch.Generator().manual_seed(seed)
     optimizer = torch.optim.AdamW(model.parameters(), lr=peak_lr, weight_decay=0.01)
@@ -129,11 +162,11 @@ def pretrain(
         loss_sum = 0.0
         for start in range(0, len(order), batch_size):
             batch = train_ids[order[start : start + batch_size]]
-            inputs, is_masked = mask_tokens(batch, mask_id, mask_prob, generator)
-
             for group in optimizer.param_groups:
                 group["lr"] = learning_rate(step, total_steps, warmup_steps, peak_lr)
-            loss, _ = masked_loss(model, inputs, batch, is_masked)
+            loss, _, _ = prediction_loss(
+                model, batch, objective, special_id, mask_prob, generator
+            )
             optimizer.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
@@ -143,7 +176,7 @@ def pretrain(
             step += 1
 
         row = {"epoch": epoch, "train_loss": loss_sum / steps_per_epoch}
-        row |= evaluate(model, val_ids, mask_id, mask_prob, seed)
+        row |= evaluate(model, val_ids, objective, special_id, mask_prob, seed)
         row["seconds"] = time.time() - started
         history.append(row)
         print(
@@ -174,7 +207,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dataset", default="Pan-cancer")
     parser.add_argument("--omics", default="miRNA", choices=OMICS_TYPES)
-    parser.add_argument("--run", help="output folder name (default: <omics>-masked)")
+    parser.add_argument("--objective", default="masked", choices=OBJECTIVES)
+    parser.add_argument(
+        "--run", help="output folder name (default: <omics>-<objective>)"
+    )
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -187,21 +223,34 @@ def main() -> None:
     parser.add_argument(
         "--bottleneck",
         action="store_true",
-        help="predict hidden values from the CLS vector alone",
+        help="predict hidden values from the CLS vector alone (masked only)",
     )
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    causal = args.objective == "causal"
+    if causal and args.bottleneck:
+        parser.error("--bottleneck needs the masked objective")
 
     torch.manual_seed(args.seed)
-    run_dir = CHECKPOINT_DIR / (args.run or f"{args.omics}-masked")
+    run_dir = CHECKPOINT_DIR / (args.run or f"{args.omics}-{args.objective}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     x = load_omics(args.dataset, args.omics).to_numpy()
     train, val, _ = split_indices(load_labels(args.dataset), seed=args.seed)
-
     tokenizer = QuantileBinTokenizer(args.n_bins).fit(x[train])
-    train_ids = add_cls(tokenizer.encode(x[train]), tokenizer.cls_id)
-    val_ids = add_cls(tokenizer.encode(x[val]), tokenizer.cls_id)
+    train_ids, val_ids = tokenizer.encode(x[train]), tokenizer.encode(x[val])
+
+    if causal:
+        # The features have no natural order, so fix a random one.
+        order = np.random.default_rng(args.seed).permutation(x.shape[1])
+        np.save(run_dir / "order.npy", order)
+        train_ids = torch.from_numpy(train_ids[:, order])
+        val_ids = torch.from_numpy(val_ids[:, order])
+        special_id = tokenizer.bos_id
+    else:
+        train_ids = add_cls(train_ids, tokenizer.cls_id)
+        val_ids = add_cls(val_ids, tokenizer.cls_id)
+        special_id = tokenizer.mask_id
 
     config = ModelConfig(
         vocab_size=tokenizer.vocab_size,
@@ -211,6 +260,7 @@ def main() -> None:
         n_heads=args.n_heads,
         n_layers=args.n_layers,
         dropout=args.dropout,
+        causal=causal,
         bottleneck=args.bottleneck,
     )
     model = OmicsTransformer(config)
@@ -228,7 +278,8 @@ def main() -> None:
         model,
         train_ids,
         val_ids,
-        tokenizer.mask_id,
+        special_id,
+        objective=args.objective,
         epochs=args.epochs,
         batch_size=args.batch_size,
         peak_lr=args.lr,

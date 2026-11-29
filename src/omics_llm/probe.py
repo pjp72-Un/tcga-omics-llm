@@ -19,9 +19,9 @@ from omics_llm.data import load_labels, load_omics
 from omics_llm.model import ModelConfig, OmicsTransformer
 from omics_llm.splits import split_indices
 from omics_llm.tokenizer import QuantileBinTokenizer
-from omics_llm.train import CHECKPOINT_DIR, add_cls
+from omics_llm.train import CHECKPOINT_DIR, add_cls, shift_right
 
-POOLINGS = ("cls", "mean")
+POOLINGS = ("cls", "mean", "last")
 
 
 def load_run(run_dir: Path) -> tuple[OmicsTransformer, QuantileBinTokenizer, dict]:
@@ -33,6 +33,17 @@ def load_run(run_dir: Path) -> tuple[OmicsTransformer, QuantileBinTokenizer, dic
     return model, tokenizer, settings["training"]
 
 
+def model_inputs(
+    values: np.ndarray, tokenizer: QuantileBinTokenizer, run_dir: Path, causal: bool
+) -> torch.Tensor:
+    """Tokenise values the way the run's model was trained to read them."""
+    ids = tokenizer.encode(values)
+    if not causal:
+        return add_cls(ids, tokenizer.cls_id)
+    order = np.load(run_dir / "order.npy")
+    return shift_right(torch.from_numpy(ids[:, order]), tokenizer.bos_id)
+
+
 @torch.no_grad()
 def embed(
     model: OmicsTransformer,
@@ -42,7 +53,8 @@ def embed(
 ) -> np.ndarray:
     """Turn each patient into one vector, shape (samples, d_model).
 
-    "cls" takes the final vector of slot 0; "mean" averages the feature slots.
+    "cls" takes the final vector of slot 0, "last" that of the final slot, and
+    "mean" averages every slot after the first.
     """
     if pooling not in POOLINGS:
         raise ValueError(f"pooling must be one of {POOLINGS}, got {pooling!r}")
@@ -50,7 +62,12 @@ def embed(
     chunks = []
     for start in range(0, len(ids), batch_size):
         hidden = model.hidden(ids[start : start + batch_size])
-        pooled = hidden[:, 0] if pooling == "cls" else hidden[:, 1:].mean(dim=1)
+        if pooling == "cls":
+            pooled = hidden[:, 0]
+        elif pooling == "last":
+            pooled = hidden[:, -1]
+        else:
+            pooled = hidden[:, 1:].mean(dim=1)
         chunks.append(pooled.numpy())
     return np.concatenate(chunks)
 
@@ -66,11 +83,14 @@ def main() -> None:
     parser.add_argument("--run", default="miRNA-masked")
     args = parser.parse_args()
 
-    model, tokenizer, training = load_run(CHECKPOINT_DIR / args.run)
+    run_dir = CHECKPOINT_DIR / args.run
+    model, tokenizer, training = load_run(run_dir)
     x = load_omics(training["dataset"], training["omics"]).to_numpy()
     y = load_labels(training["dataset"])
     train, val, test = split_indices(y, seed=training["seed"])
-    ids = add_cls(tokenizer.encode(x), tokenizer.cls_id)
+    ids = model_inputs(x, tokenizer, run_dir, model.config.causal)
+    # A causal model's first slot sees only BOS, so it has no CLS summary.
+    poolings = ("mean", "last") if model.config.causal else ("cls", "mean")
 
     torch.manual_seed(training["seed"])
     untrained = OmicsTransformer(model.config)
@@ -85,10 +105,8 @@ def main() -> None:
         f"PCA of raw values ({d_model} dims)": pca.transform(x),
     }
     for name, network in (("pretrained", model), ("random weights", untrained)):
-        for pooling in POOLINGS:
-            inputs[f"{name}, {pooling} ({model.config.d_model} dims)"] = embed(
-                network, ids, pooling
-            )
+        for pooling in poolings:
+            inputs[f"{name}, {pooling} ({d_model} dims)"] = embed(network, ids, pooling)
 
     print(f"{'probe input':<36}{'split':<6}{'accuracy':>10}{'macro-F1':>10}")
     for name, features in inputs.items():
