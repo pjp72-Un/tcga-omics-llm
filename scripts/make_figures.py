@@ -20,7 +20,7 @@ from sklearn.decomposition import PCA
 from omics_llm.baseline import score
 from omics_llm.data import CACHE_DIR, PROJECT_ROOT, load_labels, load_omics
 from omics_llm.model import OmicsTransformer
-from omics_llm.probe import embed, fit_probe, load_run
+from omics_llm.probe import embed, fit_probe, load_run, model_inputs
 from omics_llm.splits import split_indices
 from omics_llm.train import CHECKPOINT_DIR, add_cls
 
@@ -32,18 +32,23 @@ RUNS = {
     "miRNA-masked-m40": "orange",
     "miRNA-masked-m40-e100": "sky",
     "miRNA-bottleneck-m40": "plum",
+    "miRNA-causal": "fig",
 }
+# Bar name: (legend label, colour, vertical offset within the row).
 POOLINGS = {
-    "cls": ("CLS slot", "sky"),
-    "mean": ("Mean of slots", "orange"),
+    "cls": ("CLS slot", "sky", 0.18),
+    "last": ("Last slot", "mineral", 0.18),
+    "mean": ("Mean of slots", "orange", -0.18),
 }
 
 
 def run_label(run: str) -> str:
-    """Describe a run by its masking rate, length and decoder."""
+    """Describe a run by its objective, length and decoder."""
     training = json.loads((CHECKPOINT_DIR / run / "config.json").read_text())[
         "training"
     ]
+    if training.get("objective") == "causal":
+        return f"Next-token, {training['epochs']} epochs"
     label = f"{training['mask_prob']:.0%} masked, {training['epochs']} epochs"
     return f"{label}, bottleneck" if training.get("bottleneck") else label
 
@@ -83,7 +88,7 @@ def plot_validation_loss() -> None:
         axis.set_ylabel("Validation loss (cross-entropy)")
         axis.legend(title="Training run", loc="center left", bbox_to_anchor=(1.02, 0.5))
 
-        add_title(figure, "Longer training keeps lowering the masked-prediction loss")
+        add_title(figure, "Longer training keeps lowering the prediction loss")
         figure.subplots_adjust(left=0.09, right=0.68, top=0.88, bottom=0.13)
         save_figure(figure, FIGURE_DIR / "validation_loss.png")
         plt.close(figure)
@@ -109,12 +114,18 @@ def probe_accuracy() -> dict[str, dict[str, float]]:
         "Raw values (383 features)": {"reference": accuracy(x)},
         "PCA of raw values (64 dims)": {"reference": accuracy(pca.transform(x))},
     }
-    networks = {run_label(run): load_run(CHECKPOINT_DIR / run)[0] for run in RUNS}
-    networks["Random weights"] = untrained
-    for label, network in networks.items():
-        rows[label] = {
-            pooling: accuracy(embed(network, ids, pooling)) for pooling in POOLINGS
+    for run in RUNS:
+        run_dir = CHECKPOINT_DIR / run
+        network, run_tokenizer, _ = load_run(run_dir)
+        causal = network.config.causal
+        run_ids = model_inputs(x, run_tokenizer, run_dir, causal)
+        rows[run_label(run)] = {
+            pooling: accuracy(embed(network, run_ids, pooling))
+            for pooling in (("mean", "last") if causal else ("cls", "mean"))
         }
+    rows["Random weights"] = {
+        pooling: accuracy(embed(untrained, ids, pooling)) for pooling in ("cls", "mean")
+    }
     return rows
 
 
@@ -149,9 +160,7 @@ def plot_probe_accuracy(refresh: bool) -> None:
     with plot_theme(base_size=11, grid="x", categorical_axis="y"):
         figure, axis = plt.subplots(figsize=FIGURE_SIZE)
         draw("reference", "No model", "slate", 0.0, 0.36)
-        for (pooling, (name, colour)), offset in zip(
-            POOLINGS.items(), (0.18, -0.18), strict=True
-        ):
+        for pooling, (name, colour, offset) in POOLINGS.items():
             draw(pooling, name, colour, offset, 0.36)
 
         axis.set_yticks(positions, labels)
