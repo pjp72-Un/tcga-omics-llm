@@ -10,7 +10,8 @@ modalities (mRNA, miRNA, DNA methylation, copy number variation).
 ## Results
 
 All runs use pan-cancer miRNA (383 features, 16 quantile bins per feature) and
-a 3-layer, 64-dimensional transformer.
+a 3-layer, 64-dimensional transformer, except the run marked 128-dim, which has
+4 layers and 128 dimensions.
 
 ![Prediction loss on validation patients](docs/figures/validation_loss.png)
 
@@ -23,14 +24,15 @@ curves of the same kind.
 
 ### Generated patients
 
-The next-token model can generate synthetic patients one value at a time.
+The next-token models can generate synthetic patients one value at a time.
 Agreement with the 1,248 real test patients:
 
-| Compared sample     | Mean gap | Stds  | Correlations |
-| ------------------- | -------- | ----- | ------------ |
-| Real train patients | 0.029    | 0.974 | 0.981        |
-| Generated patients  | 0.057    | 0.902 | 0.949        |
-| Shuffled features   | 0.028    | 0.964 | 0.001        |
+| Compared sample             | Mean gap | Stds  | Correlations |
+| --------------------------- | -------- | ----- | ------------ |
+| Real train patients         | 0.029    | 0.974 | 0.981        |
+| Generated, 128-dim model    | 0.041    | 0.928 | 0.966        |
+| Generated, 64-dim model     | 0.057    | 0.902 | 0.949        |
+| Shuffled features           | 0.028    | 0.964 | 0.001        |
 
 Mean gap is the average distance between per-feature means, in standard
 deviations (0 = same). Stds and correlations correlate the per-feature

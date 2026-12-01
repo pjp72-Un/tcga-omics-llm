@@ -33,7 +33,9 @@ RUNS = {
     "miRNA-masked-m40-e100": "sky",
     "miRNA-bottleneck-m40": "plum",
     "miRNA-causal": "fig",
+    "miRNA-causal-d128": "olive",
 }
+BASE_WIDTH = 64
 # Bar name: (legend label, colour, vertical offset within the row).
 POOLINGS = {
     "cls": ("CLS slot", "sky", 0.18),
@@ -43,14 +45,16 @@ POOLINGS = {
 
 
 def run_label(run: str) -> str:
-    """Describe a run by its objective, length and decoder."""
-    training = json.loads((CHECKPOINT_DIR / run / "config.json").read_text())[
-        "training"
-    ]
+    """Describe a run by its objective, length, decoder and width."""
+    config = json.loads((CHECKPOINT_DIR / run / "config.json").read_text())
+    training, width = config["training"], config["model"]["d_model"]
     if training.get("objective") == "causal":
-        return f"Next-token, {training['epochs']} epochs"
-    label = f"{training['mask_prob']:.0%} masked, {training['epochs']} epochs"
-    return f"{label}, bottleneck" if training.get("bottleneck") else label
+        label = f"Next-token, {training['epochs']} epochs"
+    else:
+        label = f"{training['mask_prob']:.0%} masked, {training['epochs']} epochs"
+    if training.get("bottleneck"):
+        label += ", bottleneck"
+    return label if width == BASE_WIDTH else f"{label}, {width}-dim"
 
 
 def add_title(figure: Figure, title: str) -> None:
