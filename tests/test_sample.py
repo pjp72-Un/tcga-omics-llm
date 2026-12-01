@@ -90,8 +90,10 @@ def test_agreement_separates_matching_from_shuffled_tables():
 
     close = agreement(real, similar)
     broken = agreement(real, shuffled)
+    shifted = agreement(real, similar + scale)
 
-    assert close["means"] > 0.99
+    assert close["mean_gap"] < 0.15
     assert close["stds"] > 0.9
-    assert broken["means"] > 0.99
+    assert broken["mean_gap"] < 0.15
+    assert shifted["mean_gap"] > 0.5
     assert np.isfinite(close["correlations"])

@@ -52,10 +52,12 @@ def restore_order(ids: np.ndarray, order: np.ndarray) -> np.ndarray:
 
 
 def agreement(real: np.ndarray, synthetic: np.ndarray) -> dict[str, float]:
-    """Correlate summary statistics of two samples x features tables.
+    """Compare summary statistics of two samples x features tables.
 
-    Compares the per-feature means, the per-feature standard deviations and
-    the feature-to-feature correlations (upper triangle only).
+    ``mean_gap`` is the average distance between per-feature means, in units
+    of the real standard deviation (0 = same). ``stds`` and ``correlations``
+    correlate the per-feature standard deviations and the feature-to-feature
+    correlations (upper triangle only) of the two tables (1 = same).
     """
 
     def correlation(a: np.ndarray, b: np.ndarray) -> float:
@@ -66,8 +68,9 @@ def agreement(real: np.ndarray, synthetic: np.ndarray) -> dict[str, float]:
     with np.errstate(invalid="ignore", divide="ignore"):
         real_pairs = np.corrcoef(real.T)[upper]
         synthetic_pairs = np.corrcoef(synthetic.T)[upper]
+        gaps = np.abs(real.mean(axis=0) - synthetic.mean(axis=0)) / real.std(axis=0)
     return {
-        "means": correlation(real.mean(axis=0), synthetic.mean(axis=0)),
+        "mean_gap": float(gaps[np.isfinite(gaps)].mean()),
         "stds": correlation(real.std(axis=0), synthetic.std(axis=0)),
         "correlations": correlation(real_pairs, synthetic_pairs),
     }
@@ -105,12 +108,13 @@ def main() -> None:
         "shuffled features": rng.permuted(train_ids, axis=0)[: len(test)],
     }
     real = tokenizer.decode(test_ids)
-    print(f"agreement with {len(test)} real test patients (correlation, 1 = same)")
-    print(f"{'compared sample':<22}{'means':>8}{'stds':>8}{'correlations':>14}")
+    print(f"agreement with {len(test)} real test patients")
+    print("mean gap in standard deviations (0 = same); others correlations (1 = same)")
+    print(f"{'compared sample':<22}{'mean gap':>10}{'stds':>8}{'correlations':>14}")
     for name, ids in candidates.items():
         result = agreement(real, tokenizer.decode(ids))
         print(
-            f"{name:<22}{result['means']:>8.3f}{result['stds']:>8.3f}"
+            f"{name:<22}{result['mean_gap']:>10.3f}{result['stds']:>8.3f}"
             f"{result['correlations']:>14.3f}"
         )
     print(f"saved {len(test)} generated patients to {run_dir / 'samples.npy'}")
