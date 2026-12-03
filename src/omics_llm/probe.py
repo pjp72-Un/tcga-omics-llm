@@ -15,7 +15,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from omics_llm.baseline import score
-from omics_llm.data import load_labels, load_omics
+from omics_llm.data import load_labels, load_table
 from omics_llm.model import ModelConfig, OmicsTransformer
 from omics_llm.splits import split_indices
 from omics_llm.tokenizer import QuantileBinTokenizer
@@ -85,7 +85,9 @@ def main() -> None:
 
     run_dir = CHECKPOINT_DIR / args.run
     model, tokenizer, training = load_run(run_dir)
-    x = load_omics(training["dataset"], training["omics"]).to_numpy()
+    x = load_table(
+        training["dataset"], training["omics"], training.get("features", 128)
+    ).to_numpy()
     y = load_labels(training["dataset"])
     train, val, test = split_indices(y, seed=training["seed"])
     ids = model_inputs(x, tokenizer, run_dir, model.config.causal)

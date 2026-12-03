@@ -4,20 +4,21 @@ A learning project: build a small transformer language model from scratch and
 train it on TCGA cancer multi-omics data.
 
 The data is [MLOmics](https://huggingface.co/datasets/AIBIC/MLOmics), a
-preprocessed TCGA benchmark covering 8,314 patients, 32 cancer types and four
+preprocessed TCGA benchmark which contains 8,314 patients, 32 cancer types and four
 modalities (mRNA, miRNA, DNA methylation, copy number variation).
 
 ## Results
 
-All runs use pan-cancer miRNA (383 features, 16 quantile bins per feature) and
+All runs so far use pan-cancer miRNA (383 features, 16 quantile bins per feature) and
 a 3-layer, 64-dimensional transformer, except the run marked 128-dim, which has
 4 layers and 128 dimensions.
 
 ![Prediction loss on validation patients](docs/figures/validation_loss.png)
 
-The masked runs predict hidden values from the rest of the patient; the
-next-token run predicts each value from the ones before it, in a fixed random
-feature order. The two losses are measured on different tasks, so compare
+The masked runs predict hidden values from the rest of the patient
+the next-token run predicts each value from the ones before it, in a fixed random
+feature order.
+The two losses are measured on different tasks, so compare
 curves of the same kind.
 
 ![Cancer-type accuracy of a linear probe on test patients](docs/figures/probe_accuracy.png)

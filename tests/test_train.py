@@ -56,6 +56,21 @@ def test_mask_tokens_hides_the_requested_share():
     assert (inputs[~is_masked] == ids[~is_masked]).all()
 
 
+def test_mask_tokens_can_hide_a_whole_modality():
+    ids = make_ids(n_samples=2000, n_features=6)
+    groups = torch.tensor([-1, 0, 0, 0, 1, 1, 1])
+    generator = torch.Generator().manual_seed(0)
+
+    _, is_masked = mask_tokens(ids, MASK_ID, 0.0, generator, groups, group_prob=0.5)
+
+    first, second = is_masked[:, 1:4].all(dim=1), is_masked[:, 4:].all(dim=1)
+    assert not is_masked[:, 0].any()
+    assert not (first & second).any()
+    assert is_masked[:, 1:].sum().item() == 3 * (first | second).sum().item()
+    assert (first | second).float().mean().item() == pytest.approx(0.5, abs=0.04)
+    assert first.float().mean().item() == pytest.approx(0.25, abs=0.04)
+
+
 def test_learning_rate_warms_up_then_decays():
     rates = [learning_rate(step, 100, 10, peak=1.0) for step in range(100)]
 

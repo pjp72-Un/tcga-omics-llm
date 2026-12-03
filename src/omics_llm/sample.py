@@ -8,7 +8,7 @@ import argparse
 import numpy as np
 import torch
 
-from omics_llm.data import load_labels, load_omics
+from omics_llm.data import load_labels, load_table
 from omics_llm.model import OmicsTransformer
 from omics_llm.probe import load_run
 from omics_llm.splits import split_indices
@@ -89,7 +89,9 @@ def main() -> None:
         parser.error(f"{args.run} is not a causal run")
     order = np.load(run_dir / "order.npy")
 
-    x = load_omics(training["dataset"], training["omics"]).to_numpy()
+    x = load_table(
+        training["dataset"], training["omics"], training.get("features", 128)
+    ).to_numpy()
     labels = load_labels(training["dataset"])
     train, _, test = split_indices(labels, seed=training["seed"])
     train_ids, test_ids = tokenizer.encode(x[train]), tokenizer.encode(x[test])
