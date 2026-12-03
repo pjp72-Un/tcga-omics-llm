@@ -9,7 +9,9 @@ modalities (mRNA, miRNA, DNA methylation, copy number variation).
 
 ## Results
 
-All runs so far use pan-cancer miRNA (383 features, 16 quantile bins per feature) and
+### miRNA
+
+These runs use pan-cancer miRNA (383 features, 16 quantile bins per feature) and
 a 3-layer, 64-dimensional transformer, except the run marked 128-dim, which has
 4 layers and 128 dimensions.
 
@@ -40,6 +42,49 @@ deviations (0 = same). Stds and correlations correlate the per-feature
 standard deviations and the feature-to-feature correlations (1 = same).
 Shuffling each feature across patients keeps its distribution but destroys the
 relationships between features.
+
+### All four modalities
+
+One 3-layer, 64-dimensional model reads 128 features from each of mRNA, miRNA,
+methylation and CNV as a single sequence of 512 values. It was trained for 100
+epochs with 40% of the values masked and, for a quarter of the patients, one
+whole modality hidden as well.
+
+The test is to hide one modality completely and predict it from the other
+three. The comparison is ridge regression fitted on the training patients.
+
+![Imputing a hidden modality on test patients](docs/figures/imputation.png)
+
+| Hidden modality | Correlation, transformer | Correlation, ridge | Exact bin, transformer | Exact bin, ridge |
+| --------------- | ------------------------ | ------------------ | ---------------------- | ---------------- |
+| mRNA            | 0.842                    | 0.867              | 32.8%                  | 19.3%            |
+| miRNA           | 0.693                    | 0.774              | 23.4%                  | 16.9%            |
+| Methy           | 0.671                    | 0.737              | 19.2%                  | 14.1%            |
+| CNV             | 0.314                    | 0.544              | 13.3%                  | 11.1%            |
+
+Correlation is measured per feature across the 1,248 test patients and
+averaged over the 128 features. Exact bin is the share of values placed in the
+right one of 16 bins (chance 6.2%). The transformer is trained to pick bins,
+which favours it on that measure; ridge predicts values that are binned
+afterwards.
+
+Three checks on why ridge is ahead on correlation:
+
+- Binning is not the reason. Ridge reading the binned values instead of the
+  raw ones loses at most 0.008 correlation.
+- The masking during training explains little. Hiding 40% of the other three
+  modalities at test time, as in training, lowers the transformer's
+  correlation by only 0.01 to 0.02.
+- The gap is spread over the features. Ridge is ahead on 91% of mRNA features
+  and at least 98% of the others, with or without tied values.
+
+For CNV the transformer's predictions vary only 0.29 times as much as the true
+values (ridge 0.58), so it mostly predicts each feature's average.
+
+A linear probe for cancer type on the model's 64-dimensional patient embedding
+reaches 92.0% test accuracy, against 97.0% for the 512 raw values, 95.4% for
+their first 64 principal components and 39% for the same model with random
+weights.
 
 ## Data licence and citation
 

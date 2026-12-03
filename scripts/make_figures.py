@@ -1,7 +1,8 @@
 """Draw the README figures from the saved pretraining runs.
 
 Run with:  uv run python -m scripts.make_figures
-Add --refresh to refit the probes instead of reusing the cached accuracies.
+Add --refresh to refit the probes and the imputation baselines instead of
+reusing the cached scores.
 """
 
 import argparse
@@ -19,6 +20,7 @@ from sklearn.decomposition import PCA
 
 from omics_llm.baseline import score
 from omics_llm.data import CACHE_DIR, PROJECT_ROOT, load_labels, load_omics
+from omics_llm.impute import evaluate_imputation
 from omics_llm.model import OmicsTransformer
 from omics_llm.probe import embed, fit_probe, load_run, model_inputs
 from omics_llm.splits import split_indices
@@ -26,6 +28,13 @@ from omics_llm.train import CHECKPOINT_DIR, add_cls
 
 FIGURE_DIR = PROJECT_ROOT / "docs" / "figures"
 PROBE_CACHE = CACHE_DIR / "figure_probe_accuracy.json"
+IMPUTATION_CACHE = CACHE_DIR / "figure_imputation.json"
+JOINT_RUN = "mRNA-miRNA-Methy-CNV-masked"
+# Predictor: (legend label, colour).
+PREDICTORS = {
+    "transformer": ("Transformer", "sky"),
+    "ridge": ("Ridge regression", "slate"),
+}
 FIGURE_SIZE = (10, 6.2)
 RUNS = {
     "miRNA-masked": "mineral",
@@ -182,14 +191,58 @@ def plot_probe_accuracy(refresh: bool) -> None:
         plt.close(figure)
 
 
+def cached_imputation(refresh: bool) -> dict[str, dict[str, dict[str, float]]]:
+    """Reuse the saved imputation scores unless asked to recompute them."""
+    if IMPUTATION_CACHE.exists() and not refresh:
+        return json.loads(IMPUTATION_CACHE.read_text())
+    results = evaluate_imputation(CHECKPOINT_DIR / JOINT_RUN)
+    IMPUTATION_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    IMPUTATION_CACHE.write_text(json.dumps(results, indent=2))
+    return results
+
+
+def plot_imputation(refresh: bool) -> None:
+    results = cached_imputation(refresh)
+    modalities = list(results)
+    positions = np.arange(len(modalities))
+    width = 0.36
+
+    with plot_theme(base_size=11, categorical_axis="x"):
+        figure, axis = plt.subplots(figsize=FIGURE_SIZE)
+        for i, (predictor, (name, colour)) in enumerate(PREDICTORS.items()):
+            bars = axis.bar(
+                positions + (i - 0.5) * width,
+                [results[m][predictor]["correlation"] for m in modalities],
+                width=width,
+                color=THEME_COLOURS[colour],
+                label=name,
+            )
+            axis.bar_label(bars, fmt="{:.2f}", padding=3, color=INK, fontsize=9.5)
+
+        axis.set_xticks(positions, modalities)
+        axis.set_ylim(0, 1)
+        axis.set_xlabel("Hidden modality, predicted from the other three")
+        axis.set_ylabel("Correlation with the true values, test patients")
+        axis.legend(title="Predictor", loc="center left", bbox_to_anchor=(1.02, 0.5))
+
+        add_title(
+            figure,
+            "Ridge regression fills in a hidden modality better than the transformer",
+        )
+        figure.subplots_adjust(left=0.09, right=0.76, top=0.88, bottom=0.13)
+        save_figure(figure, FIGURE_DIR / "imputation.png")
+        plt.close(figure)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--refresh", action="store_true", help="refit the probes")
+    parser.add_argument("--refresh", action="store_true", help="recompute scores")
     args = parser.parse_args()
 
     FIGURE_DIR.mkdir(parents=True, exist_ok=True)
     plot_validation_loss()
     plot_probe_accuracy(args.refresh)
+    plot_imputation(args.refresh)
     print(f"saved to {FIGURE_DIR}")
 
 
