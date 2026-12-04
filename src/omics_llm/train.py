@@ -4,6 +4,7 @@ Run with:  uv run python -m omics_llm.train --omics miRNA --epochs 20
            uv run python -m omics_llm.train --objective causal --epochs 50
            uv run python -m omics_llm.train --omics mRNA miRNA Methy CNV
                --mask-prob 0.4 --modality-mask-prob 0.25  (one line)
+Repeat the same command with --resume to continue a run that was stopped.
 """
 
 import argparse
@@ -170,14 +171,17 @@ def pretrain(
     group_prob: float = 0.0,
     seed: int = 0,
     run_dir: Path | None = None,
+    resume: bool = False,
 ) -> list[dict[str, float]]:
     """Train ``model`` in place and return one row of metrics per epoch.
 
     ``special_id`` is the MASK id for the masked objective and the BOS id for
     the causal one. ``groups`` and ``group_prob`` switch on whole-modality
-    masking (see ``mask_tokens``). If ``run_dir`` is given, the metrics are written to
-    ``metrics.csv`` and the weights with the best validation loss are kept in
-    ``model.pt``.
+    masking (see ``mask_tokens``). If ``run_dir`` is given, the metrics are
+    written to ``metrics.csv``, the weights with the best validation loss are
+    kept in ``model.pt`` and the training state after each epoch in
+    ``state.pt``. ``resume`` continues from that state; the other arguments
+    must match the stopped run.
     """
     generator = torch.Generator().manual_seed(seed)
     optimizer = torch.optim.AdamW(model.parameters(), lr=peak_lr, weight_decay=0.01)
@@ -188,7 +192,19 @@ def pretrain(
     history = []
     best_val_loss = float("inf")
     step = 0
-    for epoch in range(1, epochs + 1):
+    if resume:
+        if run_dir is None:
+            raise ValueError("resume needs run_dir")
+        state = torch.load(run_dir / "state.pt", weights_only=True)
+        model.load_state_dict(state["model"])
+        optimizer.load_state_dict(state["optimizer"])
+        generator.set_state(state["generator"])
+        torch.set_rng_state(state["torch_rng"])
+        history = state["history"]
+        best_val_loss = state["best_val_loss"]
+        step = state["step"]
+
+    for epoch in range(len(history) + 1, epochs + 1):
         started = time.time()
         model.train()
         order = torch.randperm(len(train_ids), generator=generator)
@@ -241,6 +257,18 @@ def pretrain(
             if row["val_loss"] < best_val_loss:
                 best_val_loss = row["val_loss"]
                 torch.save(model.state_dict(), run_dir / "model.pt")
+            state = {
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "generator": generator.get_state(),
+                "torch_rng": torch.get_rng_state(),
+                "history": history,
+                "best_val_loss": best_val_loss,
+                "step": step,
+            }
+            # Write to a second file first so a crash cannot leave half a state.
+            torch.save(state, run_dir / "state.tmp")
+            (run_dir / "state.tmp").replace(run_dir / "state.pt")
     return history
 
 
@@ -293,6 +321,11 @@ def main() -> None:
         help="predict hidden values from the CLS vector alone (masked only)",
     )
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a stopped run; repeat its other arguments unchanged",
+    )
     args = parser.parse_args()
     causal = args.objective == "causal"
     if causal and args.bottleneck:
@@ -305,6 +338,8 @@ def main() -> None:
     torch.manual_seed(args.seed)
     name = "-".join(args.omics)
     run_dir = CHECKPOINT_DIR / (args.run or f"{name}-{args.objective}")
+    if args.resume and not (run_dir / "state.pt").exists():
+        parser.error(f"nothing to resume in {run_dir}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     table = load_table(args.dataset, args.omics, args.features)
@@ -342,7 +377,8 @@ def main() -> None:
     model = OmicsTransformer(config)
 
     tokenizer.save(run_dir / "tokenizer.npz")
-    settings = {"model": asdict(config), "training": vars(args)}
+    training = {key: value for key, value in vars(args).items() if key != "resume"}
+    settings = {"model": asdict(config), "training": training}
     (run_dir / "config.json").write_text(json.dumps(settings, indent=2))
 
     print(
@@ -364,6 +400,7 @@ def main() -> None:
         group_prob=args.modality_mask_prob,
         seed=args.seed,
         run_dir=run_dir,
+        resume=args.resume,
     )
     print(f"saved to {run_dir}")
 

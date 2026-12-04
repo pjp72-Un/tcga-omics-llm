@@ -30,6 +30,8 @@ FIGURE_DIR = PROJECT_ROOT / "docs" / "figures"
 PROBE_CACHE = CACHE_DIR / "figure_probe_accuracy.json"
 IMPUTATION_CACHE = CACHE_DIR / "figure_imputation.json"
 JOINT_RUN = "mRNA-miRNA-Methy-CNV-masked"
+# Runs on all four modalities; ones not trained yet are skipped.
+JOINT_RUNS = {JOINT_RUN: "sky", "joint-d128": "olive"}
 # Predictor: (legend label, colour).
 PREDICTORS = {
     "transformer": ("Transformer", "sky"),
@@ -71,11 +73,16 @@ def add_title(figure: Figure, title: str) -> None:
     figure.suptitle(title, x=0.03, y=0.96, ha="left", weight="bold", fontsize=13)
 
 
-def plot_validation_loss() -> None:
+def plot_validation_loss(
+    runs: dict[str, str], filename: str, title: str, lowest: float
+) -> None:
+    """Plot validation loss by epoch for ``runs`` (run name: colour)."""
     uniform = math.log(16)
     with plot_theme(base_size=11):
         figure, axis = plt.subplots(figsize=FIGURE_SIZE)
-        for run, colour in RUNS.items():
+        for run, colour in runs.items():
+            if not (CHECKPOINT_DIR / run / "metrics.csv").exists():
+                continue
             metrics = pd.read_csv(CHECKPOINT_DIR / run / "metrics.csv")
             axis.plot(
                 metrics["epoch"],
@@ -96,14 +103,14 @@ def plot_validation_loss() -> None:
         )
 
         axis.set_xlim(0, 103)
-        axis.set_ylim(1.7, 2.85)
+        axis.set_ylim(lowest, 2.85)
         axis.set_xlabel("Epoch")
         axis.set_ylabel("Validation loss (cross-entropy)")
         axis.legend(title="Training run", loc="center left", bbox_to_anchor=(1.02, 0.5))
 
-        add_title(figure, "Longer training keeps lowering the prediction loss")
+        add_title(figure, title)
         figure.subplots_adjust(left=0.09, right=0.68, top=0.88, bottom=0.13)
-        save_figure(figure, FIGURE_DIR / "validation_loss.png")
+        save_figure(figure, FIGURE_DIR / filename)
         plt.close(figure)
 
 
@@ -240,7 +247,18 @@ def main() -> None:
     args = parser.parse_args()
 
     FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    plot_validation_loss()
+    plot_validation_loss(
+        RUNS,
+        "validation_loss.png",
+        "Longer training keeps lowering the prediction loss",
+        lowest=1.7,
+    )
+    plot_validation_loss(
+        JOINT_RUNS,
+        "validation_loss_joint.png",
+        "Prediction loss of the four-modality model",
+        lowest=1.5,
+    )
     plot_probe_accuracy(args.refresh)
     plot_imputation(args.refresh)
     print(f"saved to {FIGURE_DIR}")

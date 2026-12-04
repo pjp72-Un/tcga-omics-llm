@@ -39,6 +39,8 @@ Mean gap is in standard deviations (0 = same); the others are correlations
 One masked model over 128 features from each modality. One modality is hidden
 and predicted from the other three.
 
+![Prediction loss on validation patients, four modalities](docs/figures/validation_loss_joint.png)
+
 ![Imputing a hidden modality on test patients](docs/figures/imputation.png)
 
 Linear probe for cancer type: 92.0% from the model's embedding, 97.0% from

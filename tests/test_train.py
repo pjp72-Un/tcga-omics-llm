@@ -157,3 +157,59 @@ def test_unknown_objective_raises():
 
     with pytest.raises(ValueError):
         pretrain(model, ids, ids, MASK_ID, objective="other", epochs=1)
+
+
+def test_resumed_run_matches_an_uninterrupted_one(tmp_path):
+    ids = make_ids()
+    train_ids, val_ids = ids[:160], ids[160:]
+    settings = {"batch_size": 16, "peak_lr": 3e-3, "mask_prob": 0.3}
+
+    def make_model() -> OmicsTransformer:
+        torch.manual_seed(0)
+        config = ModelConfig(
+            vocab_size=VOCAB_SIZE, seq_len=11, n_bins=N_BINS, d_model=16, n_heads=2
+        )
+        return OmicsTransformer(config)
+
+    straight = pretrain(make_model(), train_ids, val_ids, MASK_ID, epochs=4, **settings)
+
+    # Stop after two of four epochs by keeping only the first two states.
+    stopped = make_model()
+    original_save = torch.save
+
+    def save_then_stop(obj, path, *args, **kwargs):
+        original_save(obj, path, *args, **kwargs)
+        if str(path).endswith("state.tmp") and len(obj["history"]) == 2:
+            raise KeyboardInterrupt
+
+    torch.save = save_then_stop
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pretrain(
+                stopped,
+                train_ids,
+                val_ids,
+                MASK_ID,
+                epochs=4,
+                run_dir=tmp_path,
+                **settings,
+            )
+    finally:
+        torch.save = original_save
+    (tmp_path / "state.tmp").replace(tmp_path / "state.pt")
+
+    resumed = pretrain(
+        make_model(),
+        train_ids,
+        val_ids,
+        MASK_ID,
+        epochs=4,
+        run_dir=tmp_path,
+        resume=True,
+        **settings,
+    )
+
+    assert [row["epoch"] for row in resumed] == [1, 2, 3, 4]
+    for a, b in zip(straight, resumed, strict=True):
+        assert a["val_loss"] == pytest.approx(b["val_loss"], abs=1e-6)
+        assert a["train_loss"] == pytest.approx(b["train_loss"], abs=1e-6)
