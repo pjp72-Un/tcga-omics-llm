@@ -32,11 +32,7 @@ IMPUTATION_CACHE = CACHE_DIR / "figure_imputation.json"
 JOINT_RUN = "mRNA-miRNA-Methy-CNV-masked"
 # Runs on all four modalities; ones not trained yet are skipped.
 JOINT_RUNS = {JOINT_RUN: "sky", "joint-d128": "olive"}
-# Predictor: (legend label, colour).
-PREDICTORS = {
-    "transformer": ("Transformer", "sky"),
-    "ridge": ("Ridge regression", "slate"),
-}
+JOINT_NAMES = {JOINT_RUN: "Transformer, 64-dim", "joint-d128": "Transformer, 128-dim"}
 FIGURE_SIZE = (10, 6.2)
 RUNS = {
     "miRNA-masked": "mineral",
@@ -198,27 +194,37 @@ def plot_probe_accuracy(refresh: bool) -> None:
         plt.close(figure)
 
 
-def cached_imputation(refresh: bool) -> dict[str, dict[str, dict[str, float]]]:
-    """Reuse the saved imputation scores unless asked to recompute them."""
+def cached_imputation(refresh: bool) -> dict[str, dict]:
+    """Return imputation scores per joint run, computing any not yet saved."""
+    cached = {}
     if IMPUTATION_CACHE.exists() and not refresh:
-        return json.loads(IMPUTATION_CACHE.read_text())
-    results = evaluate_imputation(CHECKPOINT_DIR / JOINT_RUN)
+        cached = json.loads(IMPUTATION_CACHE.read_text())
+    for run in JOINT_RUNS:
+        if run not in cached and (CHECKPOINT_DIR / run / "model.pt").exists():
+            cached[run] = evaluate_imputation(CHECKPOINT_DIR / run)
     IMPUTATION_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    IMPUTATION_CACHE.write_text(json.dumps(results, indent=2))
-    return results
+    IMPUTATION_CACHE.write_text(json.dumps(cached, indent=2))
+    return cached
 
 
 def plot_imputation(refresh: bool) -> None:
-    results = cached_imputation(refresh)
-    modalities = list(results)
+    by_run = cached_imputation(refresh)
+    modalities = list(by_run[JOINT_RUN])
+    # Ridge does not depend on the run, so take it from the first.
+    series = [
+        (JOINT_NAMES[run], JOINT_RUNS[run], by_run[run], "transformer")
+        for run in JOINT_RUNS
+        if run in by_run
+    ]
+    series.append(("Ridge regression", "slate", by_run[JOINT_RUN], "ridge"))
     positions = np.arange(len(modalities))
-    width = 0.36
+    width = 0.8 / len(series)
 
     with plot_theme(base_size=11, categorical_axis="x"):
         figure, axis = plt.subplots(figsize=FIGURE_SIZE)
-        for i, (predictor, (name, colour)) in enumerate(PREDICTORS.items()):
+        for i, (name, colour, results, predictor) in enumerate(series):
             bars = axis.bar(
-                positions + (i - 0.5) * width,
+                positions + (i - (len(series) - 1) / 2) * width,
                 [results[m][predictor]["correlation"] for m in modalities],
                 width=width,
                 color=THEME_COLOURS[colour],
@@ -234,9 +240,9 @@ def plot_imputation(refresh: bool) -> None:
 
         add_title(
             figure,
-            "Ridge regression fills in a hidden modality better than the transformer",
+            "A larger transformer narrows the gap to ridge regression",
         )
-        figure.subplots_adjust(left=0.09, right=0.76, top=0.88, bottom=0.13)
+        figure.subplots_adjust(left=0.09, right=0.74, top=0.88, bottom=0.13)
         save_figure(figure, FIGURE_DIR / "imputation.png")
         plt.close(figure)
 

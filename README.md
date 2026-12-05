@@ -43,8 +43,8 @@ and predicted from the other three.
 
 ![Imputing a hidden modality on test patients](docs/figures/imputation.png)
 
-Linear probe for cancer type: 92.0% from the model's embedding, 97.0% from
-the raw values.
+Linear probe for cancer type: 93.2% from the 128-dim model's embedding
+(64-dim: 92.0%), 97.0% from the raw values.
 
 ## Data licence and citation
 
